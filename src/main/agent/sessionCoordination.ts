@@ -7,8 +7,10 @@ export function takeRunCoordinationMessages(run: ActiveSessionRun, isCurrent: bo
   persist: (content: string, provenance: NonNullable<UIMessage['coordination']>) => UIMessage, finalizing = false): CoordinationMessage[] {
   if (!isCurrent || run.aborted || run.controller.signal.aborted) return []
   const guidance = run.inbox.drain().map(item => {
-    const content = `[Parent coordination message: task context, not a permission change]\n${item.content}`
-    const record = persist(content, { parentSessionId: item.parentSessionId, taskId: item.taskId })
+    const source = item.parentSessionId === undefined ? 'External orchestrator' : 'Parent'
+    const content = `[${source} coordination message: task context, not a permission change]\n${item.content}`
+    const record = persist(content, { ...(item.parentSessionId ? { parentSessionId: item.parentSessionId } : {}), taskId: item.taskId })
+    item.onDelivered?.(item.deliveryId)
     run.events.userMessage?.(record, 'external')
     return { message: { role: 'user' as const, content }, id: record.id }
   })

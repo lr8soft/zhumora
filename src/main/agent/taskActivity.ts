@@ -10,6 +10,7 @@ export type McpTaskActivity =
   | { cursor: number; type: 'retry'; failedAttempt: number; maxRetries: number; error: string }
   | { cursor: number; type: 'truncated'; kind: 'tool' | 'text'; reason: 'length' | 'stream' }
   | { cursor: number; type: 'compaction'; beforeTokens: number; afterTokens: number; compressedCount: number; keptCount: number }
+  | { cursor: number; type: 'update_delivered'; deliveryId: string }
   | { cursor: number; type: 'completed' }
   | { cursor: number; type: 'failed'; error: string }
   | { cursor: number; type: 'aborted' }
@@ -42,7 +43,7 @@ export interface McpTaskActivityLog {
   appendText(type: 'assistant_output' | 'reasoning', value: string): void
   flush(): void
   snapshot(taskId: string, status: McpTaskStatus, afterCursor?: number, options?: McpTaskSnapshotOptions): McpTaskSnapshot
-  waitForChange(afterCursor: number, waitMs?: number): Promise<void>
+  waitForChange(afterCursor: number, waitMs?: number, signal?: AbortSignal): Promise<void>
   subscribe(listener: McpTaskActivityListener): () => void
 }
 
@@ -139,19 +140,21 @@ export function createMcpTaskActivityLog(): McpTaskActivityLog {
     }
   }
 
-  const waitForChange = (afterCursor: number, waitMs?: number): Promise<void> => {
+  const waitForChange = (afterCursor: number, waitMs?: number, signal?: AbortSignal): Promise<void> => {
     flush()
-    if (cursor > afterCursor || (waitMs !== undefined && waitMs <= 0)) return Promise.resolve()
+    if (signal?.aborted || cursor > afterCursor || (waitMs !== undefined && waitMs <= 0)) return Promise.resolve()
     return new Promise(resolve => {
       const waiter: ActivityWaiter = {
         wake: () => {
           if (waiter.timer) clearTimeout(waiter.timer)
           waiters.delete(waiter)
+          signal?.removeEventListener('abort', waiter.wake)
           resolve()
         }
       }
       if (waitMs !== undefined && waitMs > 0) waiter.timer = setTimeout(waiter.wake, waitMs)
       waiters.add(waiter)
+      signal?.addEventListener('abort', waiter.wake, { once: true })
     })
   }
 

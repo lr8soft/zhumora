@@ -7,14 +7,14 @@ import type { SessionStore } from '../src/main/agent/sessionContracts.ts'
 // 与 BotMessageQueue，与 Bot 适配器同一测试模式。
 import assert from 'node:assert/strict'
 import net, { type AddressInfo } from 'node:net'
-import { AgentAbortedError, type AppSettings, type Session, type UIMessage } from '../src/shared/types.ts'
+import { AgentAbortedError, type AppSettings, type AutoApproveMode, type Session, type UIMessage } from '../src/shared/types.ts'
 import { PermissionBroker } from '../src/main/agent/permissionBroker.ts'
 import { SessionService } from '../src/main/agent/sessionService.ts'
 import type { AgentEventCallbacks, AgentRunOptions } from '../src/main/agent/runner.ts'
 import { ToolRegistry } from '../src/main/tools/registry.ts'
 import { BotSessionAdapter } from '../src/main/bot/sessionAdapter.ts'
 import { McpInboundService } from '../src/main/mcpServer/service.ts'
-import { createMcpTransport } from '../src/main/mcpServer/transport.ts'
+import { createMcpTransport, type McpTransportHandle } from '../src/main/mcpServer/transport.ts'
 import { McpServerManager } from '../src/main/mcpServer/server.ts'
 import {
   createMcpTaskSession,
@@ -94,11 +94,16 @@ const executeAgent = async (options: AgentRunOptions, callbacks: AgentEventCallb
     )) ? 'allowed' : 'denied'
     permissionBehavior = 'none'
   }
-  await new Promise<void>((resolve, reject) => {
-    releases.set(sessionId, resolve)
-    options.signal?.addEventListener('abort', () => reject(new AgentAbortedError()), { once: true })
-  })
-  releases.delete(sessionId)
+  if (options.signal?.aborted) throw new AgentAbortedError()
+  try {
+    await new Promise<void>((resolve, reject) => {
+      releases.set(sessionId, resolve)
+      options.signal?.addEventListener('abort', () => reject(new AgentAbortedError()), { once: true })
+    })
+  } finally {
+    releases.delete(sessionId)
+  }
+  options.takeCoordinationMessages?.()
   callbacks.onAssistantMessage?.(lastPermissionResult === 'none' ? `done:${sessionId}` : (lastPermissionResult === 'allowed' ? 'tool-done' : 'tool-denied'), [])
   callbacks.onComplete?.()
   return []
@@ -138,14 +143,31 @@ function def(name: string) {
 const mcpDefaults = {
   token: 't', clientLabel: 'Codex', port: 0
 }
-function makeInbound(mode: 'ui' | 'delegate'): McpInboundService {
+function makeInbound(mode: 'ui' | 'delegate', approveMode: AutoApproveMode = 'manual'): McpInboundService {
   return new McpInboundService(
     new BotSessionAdapter({ sessions: service }),
     service,
     permissions,
     sharedRegistry,
-    { enabled: true, permissionMode: mode, approveMode: 'manual', ...mcpDefaults }
+    { enabled: true, permissionMode: mode, approveMode, ...mcpDefaults }
   )
+}
+
+// The OS may allocate a port on the Fetch bad-port list when binding port 0.
+async function startFetchTransport(transport: McpTransportHandle): Promise<string> {
+  for (let attempt = 0; attempt < 16; attempt++) {
+    await transport.start()
+    const url = `http://127.0.0.1:${transport.port()}/mcp`
+    try {
+      const probe = await fetch(url, { method: 'HEAD' })
+      assert.equal(probe.status, 401)
+      return url
+    } catch (error) {
+      await transport.stop()
+      if ((error as { cause?: Error }).cause?.message !== 'bad port') throw error
+    }
+  }
+  throw new Error('Could not allocate a loopback port that Fetch accepts.')
 }
 
 const tick = (ms = 15) => new Promise(resolve => setTimeout(resolve, ms))
@@ -164,9 +186,9 @@ const releaseWhenReady = async (sessionId: string, timeoutMs = 3000) => {
  * 轮询会话的终态。chat 的 wait 在 awaiting_permission 时按协议提前返回
  * （编排器收到即应处理权限），因此运行结束要靠 zhumora_status 语义轮询取回。
  */
-const awaitTerminal = async (inbound: McpInboundService, key: string): Promise<ReturnType<McpInboundService['status']>> => {
+const awaitTerminal = async (inbound: McpInboundService, key: string): Promise<ReturnType<McpInboundService['status']>['status']> => {
   for (let i = 0; i < 400; i++) {
-    const status = inbound.status(key)
+    const { status } = inbound.status(key)
     if (isTerminalMcpTaskStatus(status)) return status
     await new Promise(r => setTimeout(r, 10))
   }
@@ -210,18 +232,17 @@ const awaitTerminal = async (inbound: McpInboundService, key: string): Promise<R
 // 锁住（下方 tools/list 断言覆盖工具描述一侧）。
 
 {
-  for (const token of ['zhumora_chat', 'zhumora_wait', 'zhumora_respond', 'zhumora_status', 'decidable_by_you']) {
+  for (const token of ['zhumora_chat', 'zhumora_wait', 'zhumora_respond', 'zhumora_status', 'zhumora_cancel', 'zhumora_update', 'decidable_by_you']) {
     assert.ok(SERVER_INSTRUCTIONS.includes(token), `instructions mention ${token}`)
   }
-  assert.match(SERVER_INSTRUCTIONS, /proactively/, 'instructions ask for proactive delegation')
-  assert.match(SERVER_INSTRUCTIONS, /deliberately/, 'instructions state that the user enabled Zhumora on purpose')
+  assert.match(SERVER_INSTRUCTIONS, /proactively/i, 'instructions ask for proactive delegation')
   // 委托意愿增强的三根支柱：
   // 1) “同一台机器”让模型理解 Zhumora 操作的就是它的文件系统/应用（而非另一台机器）；
   // 2) 具体任务示例给模型归类锚点（抽象场景描述不足以触发主动委托）；
   // 3) 负范围声明（沙箱内任务自己做）消除边界不确定导致的默认保守。
-  assert.match(SERVER_INSTRUCTIONS, /same machine/i, 'instructions state Zhumora runs on the same machine')
-  assert.match(SERVER_INSTRUCTIONS, /Typical delegated tasks/, 'instructions give concrete task examples')
-  assert.match(SERVER_INSTRUCTIONS, /Do not delegate/, 'instructions draw the negative scope (sandbox-staying work)')
+  assert.match(SERVER_INSTRUCTIONS, /same windows machine/i, 'instructions state Zhumora runs on the same machine')
+  assert.match(SERVER_INSTRUCTIONS, /Typical tasks/, 'instructions give concrete task examples')
+  assert.match(SERVER_INSTRUCTIONS, /Use your own tools/, 'instructions draw the negative scope (sandbox-staying work)')
 }
 
 // ---------- taskProtocol 纯函数 ----------
@@ -282,13 +303,13 @@ const awaitTerminal = async (inbound: McpInboundService, key: string): Promise<R
 
 {
   const inbound = makeInbound('ui')
-  const first = inbound.resolveSessionId('conv-a')
-  const second = inbound.resolveSessionId('conv-a')
+  const first = service.resolveExternalSession('mcp', 'inbound', 'conv-a', 'Test').id
+  const second = service.resolveExternalSession('mcp', 'inbound', 'conv-a', 'Test').id
   assert.equal(first, second, 'the same external conversation always maps to the same session')
-  const other = inbound.resolveSessionId('conv-b')
+  const other = service.resolveExternalSession('mcp', 'inbound', 'conv-b', 'Test').id
   assert.notEqual(first, other, 'different conversations get different sessions')
   assert.ok(first.startsWith('mcp:inbound:conv-a'), 'external identity is stored under the session service boundary')
-  assert.deepEqual(inbound.status('unknown'), { status: 'busy' }, 'idle conversation reports busy, not a fake running task')
+  assert.deepEqual(inbound.status('unknown').status, { status: 'busy' }, 'idle conversation reports busy, not a fake running task')
   await inbound.stop()
 }
 
@@ -297,14 +318,14 @@ const awaitTerminal = async (inbound: McpInboundService, key: string): Promise<R
   // 不需要编排器每 30 秒轮询 status。
   const inbound = makeInbound('ui')
   const initial = await inbound.chat('callback', 'background work', 0)
-  assert.equal(initial.status, 'running')
-  const snapshot = inbound.snapshot('callback')!
-  assert.equal(snapshot.taskId, 'task-1')
-  const callback = inbound.waitForTask('callback', snapshot.taskId, snapshot.cursor, 5000, 'terminal')
-  await releaseWhenReady(inbound.resolveSessionId('callback'))
+  assert.equal(initial.status.status, 'running')
+  const snapshot = initial.snapshot!
+  assert.match(snapshot.taskId, /^[0-9a-f-]{36}$/)
+  const callback = inbound.waitForTask(snapshot.taskId, snapshot.cursor, 5000, 'terminal')
+  await releaseWhenReady(service.resolveExternalSession('mcp', 'inbound', 'callback', 'Test').id)
   const completed = await callback
   assert.equal(completed.status.status, 'completed')
-  assert.equal(completed.activities.at(-1)?.type, 'completed')
+  assert.equal(completed.snapshot?.activities.at(-1)?.type, 'completed')
   await inbound.stop()
 }
 
@@ -313,14 +334,14 @@ const awaitTerminal = async (inbound: McpInboundService, key: string): Promise<R
 {
   const inbound = makeInbound('ui')
   // 输入校验
-  assert.deepEqual(await inbound.chat('c1', '   '), { status: 'failed', error: 'Message text is required.' })
+  assert.deepEqual((await inbound.chat('c1', '   ')).status, { status: 'failed', error: 'Message text is required.' })
 
   // 正常完成：complete 事件是最终回复的权威来源；消息进入统一持久化
-  const sessionId = inbound.resolveSessionId('c1')
+  const sessionId = service.resolveExternalSession('mcp', 'inbound', 'c1', 'Test').id
   const resultPromise = inbound.chat('c1', 'do the thing', 5000)
   await releaseWhenReady(sessionId)
   const result = await resultPromise
-  assert.deepEqual(result, { status: 'completed', reply: `done:${sessionId}` })
+  assert.deepEqual(result.status, { status: 'completed', reply: `done:${sessionId}` })
   assert.ok(optionsSeen?.systemPromptExtra?.includes('external orchestrator'),
     'the agent is told the sender is an orchestrator, not a human')
   // complete 先于 runner 收尾（cleanupRun 在 executeAgent 返回后的 finally）；等收尾完成
@@ -333,16 +354,18 @@ const awaitTerminal = async (inbound: McpInboundService, key: string): Promise<R
 
 {
   const inbound = makeInbound('ui')
-  // busy：运行中再来一条 → 返回当前任务状态，不排队第二条
+  // busy：运行中明确拒绝新工作
   const running = inbound.chat('c2', 'long task')
-  const sessionId = inbound.resolveSessionId('c2')
+  const sessionId = service.resolveExternalSession('mcp', 'inbound', 'c2', 'Test').id
   await tick()
   assert.ok(service.isRunning(sessionId))
   const second = await inbound.chat('c2', 'second message', 0)
-  assert.equal(second.status, 'running', 'a new message while running returns the current task state')
+  assert.equal(second.status.status, 'busy')
+  assert.equal(second.accepted, false)
+  assert.ok(second.busyTaskId)
   releaseSession(sessionId)
   const first = await running
-  assert.equal(first.status, 'completed')
+  assert.equal(first.status.status, 'completed')
   assert.equal(messages.get(sessionId)?.filter(m => m.role === 'user' && m.content === 'second message').length, 0,
     'the second message was not enqueued while the first task is running')
   await inbound.stop()
@@ -353,10 +376,10 @@ const awaitTerminal = async (inbound: McpInboundService, key: string): Promise<R
   // abort 级联：stop() 中止在途任务 → aborted 终态（有界 settle）
   const running = inbound.chat('c3', 'will be aborted')
   await tick()
-  const sessionId = inbound.resolveSessionId('c3')
+  const sessionId = service.resolveExternalSession('mcp', 'inbound', 'c3', 'Test').id
   assert.ok(service.isRunning(sessionId))
   await inbound.stop()
-  assert.deepEqual(await running, { status: 'aborted' })
+  assert.deepEqual((await running).status, { status: 'aborted' })
   await tick(30)
   assert.equal(service.isRunning(sessionId), false)
 }
@@ -367,18 +390,18 @@ const awaitTerminal = async (inbound: McpInboundService, key: string): Promise<R
   const inbound = makeInbound('ui')
   permissionBehavior = 'normal'
   const running = inbound.chat('p-ui', 'need permission')
-  const sessionId = inbound.resolveSessionId('p-ui')
+  const sessionId = service.resolveExternalSession('mcp', 'inbound', 'p-ui', 'Test').id
   await tick()
-  const status = await inbound.chat('p-ui', 'poll', 0)
+  const { status } = inbound.status('p-ui')
   assert.equal(status.status, 'awaiting_permission', 'ui mode: the client can see the pending permission state')
   const permissionId = (status as { permission: { permissionId: string } }).permission.permissionId
   assert.equal(status.permission?.level, 'normal')
 
   const externalDenial = inbound.respond('p-ui', permissionId, false, 'external should not decide')
-  assert.equal(externalDenial.status, 'awaiting_permission',
+  assert.equal(externalDenial.status.status, 'awaiting_permission',
     'ui mode: external denial is ignored just like external approval')
   const decision = inbound.respond('p-ui', permissionId, true, 'external should not win')
-  assert.equal(decision.status, 'awaiting_permission',
+  assert.equal(decision.status.status, 'awaiting_permission',
     'ui mode: external approval is ignored and the request stays with the human UI')
   assert.equal(permissions.respond(permissionId, false), true, 'the human (UI) can still decide afterwards')
   await releaseWhenReady(sessionId)
@@ -396,13 +419,13 @@ const awaitTerminal = async (inbound: McpInboundService, key: string): Promise<R
   permissionBehavior = 'normal'
   const running = inbound.chat('p-delegate', 'need permission')
   await tick()
-  const status = inbound.status('p-delegate')
+  const { status } = inbound.status('p-delegate')
   assert.equal(status.status, 'awaiting_permission')
   const permissionId = (status as { permission: { permissionId: string } }).permission.permissionId
 
   const decision = inbound.respond('p-delegate', permissionId, true, 'user authorized installs')
-  assert.equal(decision.status, 'running', 'the run resumes after the external approval (not yet complete)')
-  await releaseWhenReady(inbound.resolveSessionId('p-delegate'))
+  assert.equal(decision.status.status, 'running', 'the run resumes after the external approval (not yet complete)')
+  await releaseWhenReady(service.resolveExternalSession('mcp', 'inbound', 'p-delegate', 'Test').id)
   void running
   const settled = await awaitTerminal(inbound, 'p-delegate')
   assert.equal(settled.status, 'completed')
@@ -411,23 +434,23 @@ const awaitTerminal = async (inbound: McpInboundService, key: string): Promise<R
 }
 
 {
-  const inbound = makeInbound('delegate')
+  const inbound = makeInbound('delegate', 'full')
   permissionBehavior = 'dangerous'
   const running = inbound.chat('p-dangerous', 'dangerous op')
   await tick()
-  const status = inbound.status('p-dangerous')
+  const { status } = inbound.status('p-dangerous')
   assert.equal(status.status, 'awaiting_permission')
   const permissionId = (status as { permission: { permissionId: string } }).permission.permissionId
   assert.equal(status.permission?.level, 'dangerous')
 
   const externalDenial = inbound.respond('p-dangerous', permissionId, false, 'please deny')
-  assert.equal(externalDenial.status, 'awaiting_permission',
+  assert.equal(externalDenial.status.status, 'awaiting_permission',
     'delegate mode: dangerous denial also stays with the human')
   const decision = inbound.respond('p-dangerous', permissionId, true, 'please')
-  assert.equal(decision.status, 'awaiting_permission',
+  assert.equal(decision.status.status, 'awaiting_permission',
     'delegate mode: dangerous tools always wait for the human, even when the client approves')
   assert.equal(permissions.respond(permissionId, false), true, 'the human decides the dangerous tool')
-  await releaseWhenReady(inbound.resolveSessionId('p-dangerous'))
+  await releaseWhenReady(service.resolveExternalSession('mcp', 'inbound', 'p-dangerous', 'Test').id)
   void running
   const settled = await awaitTerminal(inbound, 'p-dangerous')
   assert.equal(settled.status, 'completed')
@@ -438,7 +461,27 @@ const awaitTerminal = async (inbound: McpInboundService, key: string): Promise<R
 {
   // respond 边界：无任务 / 未知 permissionId 都不破坏状态
   const inbound = makeInbound('delegate')
-  assert.equal(inbound.respond('no-task', 'perm-x', true).status, 'busy')
+  assert.equal(inbound.respond('no-task', 'perm-x', true).status.status, 'busy')
+  await inbound.stop()
+}
+
+{
+  const inbound = makeInbound('ui')
+  permissionBehavior = 'normal'
+  const submitted = await inbound.chat('cancel-permission', 'work pending permission', 1000)
+  assert.equal(submitted.status.status, 'awaiting_permission')
+  const taskId = submitted.snapshot!.taskId
+  const accepted = inbound.update(taskId, 'Discard this if the run is cancelled.', 'update-before-cancel')
+  assert.equal(accepted.delivery?.state, 'queued')
+  const cancellation = inbound.cancel(taskId)
+  assert.equal(cancellation.cancelRequested, true)
+  assert.equal(cancellation.settled, false)
+  const terminal = await inbound.waitForTask(taskId, 0, 3000, 'terminal')
+  assert.equal(terminal.status.status, 'aborted')
+  assert.equal(terminal.settled, true)
+  const repeated = inbound.update(taskId, 'Discard this if the run is cancelled.', 'update-before-cancel')
+  assert.equal(repeated.delivery?.state, 'discarded')
+  assert.equal(permissions.hasPending(service.resolveExternalSession('mcp', 'inbound', 'cancel-permission', 'Test').id), false)
   await inbound.stop()
 }
 
@@ -452,10 +495,8 @@ const awaitTerminal = async (inbound: McpInboundService, key: string): Promise<R
     getSettings: () => ({ enabled: true, token, clientLabel: 'T', permissionMode: 'ui', approveMode: 'manual', port: 0 }),
     port: () => 0
   })
-  await transport.start()
+  const base = await startFetchTransport(transport)
   assert.equal(transport.status(), 'running')
-  const port = transport.port()!
-  const base = `http://127.0.0.1:${port}/mcp`
 
   const rpc = (body: unknown, headers: Record<string, string> = {}): Promise<Response> =>
     fetch(base, {
@@ -515,18 +556,18 @@ const awaitTerminal = async (inbound: McpInboundService, key: string): Promise<R
   const listResponse = await rpc({ jsonrpc: '2.0', id: 2, method: 'tools/list' }, sessionHeaders)
   const listBody = (await rpcBody(listResponse)) as { result: { tools: { name: string; description?: string }[] } }
   assert.deepEqual(listBody.result.tools.map(t => t.name).sort(),
-    ['zhumora_chat', 'zhumora_respond', 'zhumora_status', 'zhumora_wait'])
+    ['zhumora_cancel', 'zhumora_chat', 'zhumora_respond', 'zhumora_status', 'zhumora_update', 'zhumora_wait'])
 
   // 只注入 tools/list 的 host（Codex、opencode）能看到的唯一文字就是这些描述：触发场景与
   // “不得把 running 当完成”的规则必须写在 zhumora_chat 描述里，否则模型不知道何时主动委托。
   const chatDescription = listBody.result.tools.find(tool => tool.name === 'zhumora_chat')?.description ?? ''
-  assert.match(chatDescription, /proactively/, 'chat description asks for proactive delegation')
-  assert.match(chatDescription, /GUI/, 'chat description names the real-machine triggers')
+  assert.match(chatDescription, /proactively/i, 'chat description asks for proactive delegation')
+  assert.match(chatDescription, /Windows desktop/, 'chat description names the real-machine triggers')
   assert.match(chatDescription, /zhumora_wait/, 'chat description states the mandatory completion callback')
   // 只注入 tools/list 的 host（Codex、opencode）看不见 instructions 和 prompt：
   // 典型任务示例与负范围声明也必须写在描述里，否则模型没有归类锚点、边界不确定时默认保守。
   assert.match(chatDescription, /Typical tasks/, 'chat description gives concrete task examples')
-  assert.match(chatDescription, /Do not use it for/, 'chat description draws the negative scope')
+  assert.match(chatDescription, /Use your own tools/, 'chat description draws the negative scope')
 
   // prompt 是给支持 prompts 的 host 的显式 subagent 工作流；关键规则同时存在于
   // instructions 和 tool description，避免 host 不自动注入 prompt 时模型看不见。
@@ -635,6 +676,74 @@ const awaitTerminal = async (inbound: McpInboundService, key: string): Promise<R
   assert.equal((await awaitTerminal(inbound, sessionHeader)).status, 'completed')
   assert.equal((await awaitTerminal(inbound, secondSessionHeader)).status, 'completed')
 
+  // Full lifecycle using two actual authenticated HTTP sessions.
+  const tool = async (headers: Record<string, string>, name: string, args: Record<string, unknown>) => {
+    const body = await rpcBody(await rpc({ jsonrpc: '2.0', id: 51, method: 'tools/call',
+      params: { name, arguments: args } }, headers))
+    const text = JSON.parse(body.result.content[0].text)
+    assert.deepEqual(body.result.structuredContent, text, 'structured and compatibility text payloads agree')
+    return text
+  }
+  const submission = { message: 'resume across transport reconnect', request_id: 'request-reconnect', wait_ms: 0 }
+  const a = await tool(sessionHeaders, 'zhumora_chat', submission)
+  assert.equal(a.accepted, true)
+  const busy = await tool(sessionHeaders, 'zhumora_chat', { message: 'do not silently replace A', wait_ms: 0 })
+  assert.equal(busy.status, 'busy')
+  assert.equal(busy.accepted, false)
+  assert.equal(busy.task_id, undefined)
+  assert.equal(busy.busy_task_id, a.task_id)
+  const replay = await tool(secondSessionHeaders, 'zhumora_chat', submission)
+  assert.equal(replay.task_id, a.task_id)
+  assert.equal(replay.replayed, true)
+  const conflict = await tool(secondSessionHeaders, 'zhumora_chat', { ...submission, message: 'different' })
+  assert.match(conflict.error, /different submission/)
+  assert.equal((await tool(secondSessionHeaders, 'zhumora_status', { task_id: a.task_id })).status, 'running')
+  const parallel = await tool(sessionHeaders, 'zhumora_chat', {
+    message: 'independent from A', wait_ms: 0, request_id: 'parallel-from-same-client', new_conversation: true
+  })
+  assert.notEqual(parallel.task_id, a.task_id)
+  assert.equal(parallel.accepted, true)
+  const cancelled = await tool(secondSessionHeaders, 'zhumora_cancel', { task_id: parallel.task_id })
+  assert.equal(cancelled.cancel_requested, true)
+  const stopped = await tool(secondSessionHeaders, 'zhumora_wait', { task_id: parallel.task_id, wait_ms: 3000 })
+  assert.equal(stopped.status, 'aborted')
+  assert.equal(stopped.settled, true)
+  assert.equal((await tool(secondSessionHeaders, 'zhumora_cancel', { task_id: parallel.task_id })).status, 'aborted')
+  assert.equal((await tool(secondSessionHeaders, 'zhumora_status', { task_id: a.task_id })).status, 'running')
+
+  const update = { task_id: a.task_id, request_id: 'clarify-a', message: 'Use the revised acceptance check.' }
+  const queued = await tool(secondSessionHeaders, 'zhumora_update', update)
+  assert.equal(queued.delivery.state, 'queued')
+  const repeatedUpdate = await tool(sessionHeaders, 'zhumora_update', update)
+  assert.equal(repeatedUpdate.replayed, true)
+  assert.equal(repeatedUpdate.delivery.id, queued.delivery.id)
+  assert.match((await tool(sessionHeaders, 'zhumora_update', { ...update, message: 'different' })).error, /different update/)
+  const closeFirst = await fetch(base, {
+    method: 'DELETE', headers: { Authorization: `Bearer ${token}`, ...sessionHeaders }
+  })
+  assert.equal(closeFirst.status, 200)
+  await releaseWhenReady(firstSessionId)
+  const recovered = await tool(secondSessionHeaders, 'zhumora_wait', { task_id: a.task_id, wait_ms: 3000 })
+  assert.equal(recovered.status, 'completed')
+  assert.equal(recovered.settled, true)
+  assert.ok(recovered.activities.some((event: { type: string; deliveryId?: string }) =>
+    event.type === 'update_delivered' && event.deliveryId === queued.delivery.id))
+  const input = service.getMessages(firstSessionId).filter(message => message.content.includes(update.message))
+  assert.equal(input.length, 1)
+  assert.deepEqual(input[0].coordination, { taskId: a.task_id })
+  assert.equal((await tool(secondSessionHeaders, 'zhumora_update', update)).delivery.state, 'delivered')
+
+  const followup = await tool(secondSessionHeaders, 'zhumora_chat', {
+    continue_task_id: a.task_id, request_id: 'follow-up', message: 'Follow-up in original history', wait_ms: 0
+  })
+  assert.notEqual(followup.task_id, a.task_id)
+  assert.equal((await tool(secondSessionHeaders, 'zhumora_status', { task_id: a.task_id })).status, 'completed')
+  await releaseWhenReady(firstSessionId)
+  const followupResult = await tool(secondSessionHeaders, 'zhumora_wait', { task_id: followup.task_id, wait_ms: 3000 })
+  assert.equal(followupResult.reply, `done:${firstSessionId}`)
+  assert.equal((await tool(secondSessionHeaders, 'zhumora_chat', submission)).task_id, a.task_id)
+  assert.equal(service.getMessages(firstSessionId).filter(message => message.content === submission.message).length, 1)
+
   // 非 initialize 请求必须携带一个仍然有效的 session id。
   assert.equal((await rpc({ jsonrpc: '2.0', id: 10, method: 'tools/list' })).status, 400)
   assert.equal((await rpc(
@@ -667,9 +776,7 @@ const awaitTerminal = async (inbound: McpInboundService, key: string): Promise<R
     getSettings: () => ({ enabled: true, token: 'sse-token', clientLabel: 'T', permissionMode: 'ui', approveMode: 'manual', port: 0 }),
     port: () => 0
   })
-  await transport.start()
-  const port = transport.port()!
-  const base = `http://127.0.0.1:${port}/mcp`
+  const base = await startFetchTransport(transport)
   const init = await fetch(base, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', Authorization: 'Bearer sse-token' },

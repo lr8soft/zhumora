@@ -117,7 +117,7 @@ flowchart TB
 | Bot 外部身份到 session 映射 | `SessionService` 存储边界 | Bot 适配器不得缓存第二份 session/run 映射 |
 | 对外 MCP 服务器生命周期 | `McpServerManager` | 启动/停止/token/端口；不拥有会话与运行状态 |
 | 外部编排器的任务状态 | `McpTaskSession`（taskProtocol 纯模块） | 等待/状态翻译；有界活动游标；完成/权限/终态；子 agent 复用 |
-| 外部编排器的权限裁决 | `PermissionBroker` + 模式门禁 | 仅 delegate+normal+非 alwaysConfirm 可外部批准；危险级恒归人 |
+| 外部编排器的权限裁决 | `PermissionBroker` + 模式门禁 | 仅 delegate+normal+非 alwaysConfirm 可外部批准；危险级恒归人（含外派开启自动批准时） |
 | renderer 消息缓存 | Zustand | 是数据库历史的投影，不是事实来源 |
 | 主窗口关闭→后台 / 真退出判定点 | `main/index.ts` 的 `quitting` 标志 + `backgroundPolicy.shouldCloseInsteadOfHide` | 关窗 hide；退出只走托盘/系统关机→`app.quit()`→`before-quit` |
 | 主窗口外部导航判定 | `navigationPolicy.decideNavigation`（`will-navigate` + `setWindowOpenHandler` 唯一判定点） | 同源放行；http(s) 转系统浏览器；file:/javascript:/自定义协议一律拒绝 |
@@ -205,13 +205,15 @@ Bot 层禁止拥有：
 
 约束：
 
-- 传输是 loopback-only 的 MCP streamable-http 服务（`127.0.0.1` + Bearer token），由 `src/main/mcpServer/transport.ts` 拥有；Streamable HTTP、JSON-RPC、协议版本协商和 `Mcp-Session-Id` 生命周期使用官方 `@modelcontextprotocol/sdk`，本地代码只负责鉴权、session 路由和 `zhumora_chat` / `zhumora_wait` / `zhumora_respond` / `zhumora_status` 工具适配。禁止重新手写一套 MCP 协议状态机。
-- MCP 协议的 `Mcp-Session-Id` 是外部 conversation 的唯一键；不得使用 `clientInfo.name`、客户端名称或缺失 session 时的全局 `default` 代替。未知/过期 session 必须拒绝，DELETE 关闭时清理映射。该 conversation 到 Zhumora session 的映射走 `SessionService.resolveExternalSession('mcp', 'inbound', conversationKey, title)` 存储边界；同一 MCP session 永远落到同一 Zhumora session（上下文可累积），不同 MCP session 互相隔离。
-- 对外可发现性同时放在三层：initialize `instructions`（声明 Zhumora 是可主动委托的 subagent）、`delegate-to-zhumora` MCP prompt（支持 prompts 的 host 可显式取用）、每个 tool 的强工作流描述（描述以“什么时候该委托”开头，并内联典型任务示例与负范围声明）。注意多数 host 不会把 initialize instructions 可靠注入模型上下文（opencode 无此通道，Codex 仅新版支持且从不消费 prompts），因此“委托意愿”文案必须写进 `zhumora_chat` 的工具描述——那是 Codex / opencode 模型唯一能看见的文字。措辞：`shared/mcpServer.ts` 的 `DELEGATION_IDENTITY` / `DELEGATION_PROTOCOL` 拼出 `SERVER_INSTRUCTIONS`（initialize），工具描述在 `protocol.ts` 内维护，两者由单测分别锁住同一组要素，不许各说各话。委托意愿措辞的三根支柱由单测锁死：同机能力声明（Zhumora 与编排器操作同一台机器的文件/应用/GUI/浏览器）、典型任务示例（给模型归类锚点）、负范围声明（沙箱内任务编排器自己做，消除边界不确定导致的默认保守）。三层都要求“一次投递、跟进至终态、不得把 running 当完成”。
-- 任务状态由 `src/main/agent/taskProtocol.ts` 的 `McpTaskSession` 纯模块拥有：运行中 / 等待权限 / 完成 / 失败 / 中止。`zhumora_chat` 投递消息后至多等待 `wait_ms`，到期返回 `running` 转后台；调用方随后用返回的 `task_id + cursor` 调用 `zhumora_wait`。`zhumora_wait` 默认保持一个有界请求直到终态、权限请求或超时，它是兼容稳定 MCP 客户端的完成回调路径；`zhumora_status` 只保留作瞬时诊断/兼容查询，提示词禁止定时轮询。任务终态和有界活动环保留在会话上，断线重连后仍可取回。内部子 agent 工具复用同一模块，不复制等待/状态逻辑。
+- 传输是 loopback-only 的 MCP Streamable HTTP 服务（`127.0.0.1` + Bearer token），由 `transport.ts` 管理；协议协商、JSON-RPC 和 `Mcp-Session-Id` 由官方 SDK 管理。`Mcp-Session-Id` 只作为默认对话键。再次 initialize 后可凭已有 `task_id` 接管任务；未知 HTTP session 仍拒绝，DELETE 只关闭传输。Bearer 是单一可信权限域，UUID 用于定位已知任务，服务器不提供跨会话的任务枚举。
+- `McpInboundService` 按随机任务 ID 独立索引任务。可选 `request_id` 在同一服务进程内对相同的投递去重，参数冲突明确拒绝。默认对话已有任务时返回 `busy` 和 `accepted=false`；`new_conversation` 分配独立对话以并行处理；`continue_task_id` 只接受该对话最新且已 settle 的任务。对话到 Zhumora session 的映射仍由 `SessionService.resolveExternalSession` 管理。
+- `taskProtocol.ts` 的 `McpTaskSession` 拥有任务状态、游标和权限投影。调用方可用 `zhumora_wait` 长等待、`zhumora_status` 单次查询。后续任务不会覆盖前序的 ID。终态与去重索引在服务进程内最多保留 24 小时及最近 256 个终态，先达到的限制生效；关闭或重新配置服务后该索引清空，SQLite 会话历史仍保留。
+- `zhumora_cancel` 只中止目标任务的传输队列信号，启动前取消也不会执行。取消回执区分 `cancel_requested` 和 `settled`，运行释放后才发布 MCP 终态。取消 HTTP wait 仅释放该请求的活动订阅和等待器。取消不会回滚已经完成的工具副作用。
+- `zhumora_update` 经 SessionService 按当前运行的外派 task ID 校验和投递，复用 ActiveSessionRun 的 RunInbox。以 `delivery.id` 跟踪排队和 `update_delivered` 事件；持久化后才发出已交付。外派协调输入只写 coordination_task_id，内部子任务仍同时写 parent ID。两者都在安全的 assistant/tool 边界消费，且不改变权限或创建新执行器。
+- initialize instructions、`delegate-to-zhumora` MCP prompt 和 `zhumora_chat` 的 tools/list 描述共用 `src/shared/mcpServer.ts` 的委托指导。在只读取工具描述的客户端里，模型仍能看到调用触发条件、常见任务、验收交付和接管流程。
 - 活跃的 `zhumora_chat` / `zhumora_wait` 请求通过官方 `notifications/progress` 发送 request-scoped SSE 进度；最终工具结果仍是同一 JSON-RPC 请求的权威完成响应。当前稳定协议没有可移植的“工具返回后再异步回调模型”语义，实验性 MCP Tasks 也不是所有客户端都协商，因此不得只依赖 Tasks 或私有通知。后台任务用 `zhumora_wait` 的长等待恢复同一语义。
 - 外部活动流是 `SessionService` 本次运行 local sink 的只读、有界投影：assistant/reasoning 分块，tool call/result 和恢复事件结构化，使用 task 内单调 cursor；环形缓冲、单事件长度、单次返回事件数和字符数均有限制，reasoning 默认不随工具结果返回。它不得持久化第二份消息、不得替代 `SessionEventHub`、不得把无限 token 流一次性塞给外部编排器。
-- 权限呈现者恒注册（`DelegatePermissionPresenter`），两种模式下编排器都能看到 `awaiting_permission`。能否裁决由 `McpInboundService.respond` 的门禁控制：仅 `permissionMode='delegate'` 且工具为 `normal` 级且非 `alwaysConfirm` 时可被外部批准；`dangerous` 与能力边界变更永远留给 Zhumora 桌面 UI 的人类。裁决唯一入口是 `PermissionBroker.respond`，与 UI 呈现者共用 first-response-wins；外部无法裁决的请求保持挂起，不得被伪造为已拒绝。
+- 权限呈现者恒注册（`DelegatePermissionPresenter`），两种模式下编排器都能看到 `awaiting_permission`。能否裁决由 `McpInboundService.respond` 的门禁控制：仅 `permissionMode='delegate'` 且工具为 `normal` 级且非 `alwaysConfirm` 时可被外部批准；`dangerous` 与能力边界变更永远留给 Zhumora 桌面 UI 的人类。SessionService 为对应运行及其子运行将危险级确认下限传给 PermissionBroker，避免 full 模式绕过桌面确认。裁决唯一入口是 `PermissionBroker.respond`，与 UI 呈现者共用 first-response-wins；外部无法裁决的请求保持挂起，不得被伪造为已拒绝。
 - 外部会话使用 `inputSource='external'` 与固定的 `sourcePrompt`（声明对方是编排器而非人）；运行事件经全局 `SessionEventHub` 广播，侧边栏像 Bot 会话一样实时可见。
 - 服务器生命周期（启动/停止/token）归 `McpServerManager`；设置经 `normalizeMcpServerSettings` 归一化，语义等价不重启，token 变化触发重启使旧 token 立即失效。**token 稳定性（不变量：`enabled ⇒ token 非空`）**：token 由存储边界 `normalizeSettings → ensureMcpServerToken`（`shared/mcpServer.ts`）在首次启用时生成一次并随 settings 落库，此后**永不随应用重启自动轮换**——自动轮换会让外部客户端（Codex 等）已粘贴的配置集体 401。唯一轮换途径是用户显式重生成（保存后旧 token 立即失效）；用户清空 token 字段再保存等价于重生成。运行层 `McpServerManager` 只消费 settings 里的 token，`randomBytes` 回退仅覆盖绕过存储边界的内存配置（单测直构）。固定端口被占用时启动失败并向设置页报告，禁止静默切换端口使既有客户端配置失效；端口为 `0` 时才允许自动分配。
 

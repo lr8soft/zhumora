@@ -30,6 +30,7 @@ export class BotSessionAdapter {
       message: { text: message.text, images: message.images },
       approveMode: message.approveMode,
       signal: message.signal,
+      externalTaskId: message.externalTaskId,
       localEvents: message.events,
       permissionPresenters: message.permissionPresenters,
       permissionTimeoutMs: message.permissionTimeoutMs,

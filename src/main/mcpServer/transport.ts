@@ -131,6 +131,10 @@ export function createMcpTransport(options: {
   async function handlePost(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
     const body = await readJsonBody(req, res)
     if (body === undefined) return
+    if (stopping) {
+      sendJsonRpcError(res, 503, -32000, 'MCP server is stopping.')
+      return
+    }
     const sessionId = header(req, 'mcp-session-id')
     let session = sessionId ? sessions.get(sessionId) : undefined
 

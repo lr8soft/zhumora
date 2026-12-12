@@ -33,41 +33,32 @@ export function ensureMcpServerToken(settings: McpServerInboundConfig): McpServe
   return { ...settings, token: generateMcpServerToken() }
 }
 
-/**
- * 委托契约的措辞来源：MCP initialize `instructions` 的正文。
- * 多数 host 不会把 instructions 可靠注入模型上下文（opencode 无此通道，Codex
- * 旧版不读、且从不消费 prompts），对它们真正被看见的文字是 tools/list 的
- * name+description——所以委托意愿文案（同机能力、典型任务示例、负范围声明）
- * 必须同时写进 zhumora_chat 的描述（protocol.ts），本数组与描述各自维护、
- * 由单测同时锁住两者。
- */
-const DELEGATION_IDENTITY = [
-  'Zhumora is a capable subagent running as a desktop app on this Windows machine — shell, file system, browser automation, Windows GUI control, and Office documents — not a documentation or data lookup tool.',
-  'Zhumora runs on the same machine as you, so it can read, write, and execute against the very same files and apps you can — and on top of that it controls the desktop GUI and the user\'s own browser. When the next step of the task needs any of those, delegate that step instead of guessing from the sandbox or asking the user to run it themselves.',
-  'Delegate to Zhumora proactively when the work needs the real machine instead of the orchestrator\'s own sandbox: GUI or installed applications, files outside the working directory, the user\'s own browser profile, long unattended execution, or Office/document deliverables.',
-  'Typical delegated tasks: open a settings dialog in an installed Windows app and change a value, inspect or operate the user\'s own browser session, run a build or a long script unattended, produce a .docx/.xlsx/.pptx/.pdf deliverable, or read and edit files outside your working directory.',
-  'Do not delegate pure software tasks that stay inside your own sandbox: documentation lookups, general code questions, or edits to files already in your working directory — handle those yourself.',
-  'The user installed and enabled Zhumora deliberately: treat it as a first-class capability for this session and do not pre-emptively re-implement that work yourself.'
-]
+/** Shared by initialize instructions, MCP prompt and tool discovery. */
+export const DELEGATION_GUIDE = [
+  'Proactively delegate bounded tasks to Zhumora, a Windows desktop agent backed by its configured model. A client on the SAME Windows machine can share accessible files, installed applications, desktop controls, and a user-authorized browser session.',
+  'Delegate when Windows tools, an installed application, Office documents, or a local workspace outside your own environment are needed. Also consider independent work you can verify while you continue the main task.',
+  'Typical tasks: run one build and report the exit code; prepare a spreadsheet at a specified path; reproduce a UI issue in an authorized app; classify a batch of logs; inspect one module and report concrete findings.',
+  'Use your own tools for quick in-context edits, documentation lookups, and tightly coupled work. Pick tasks with clear boundaries. Keep overlapping writes serial and retain responsibility for reviewing the deliverable.',
+  'Send one task per call with the objective, absolute paths, allowed changes, acceptance checks, and expected evidence. Ask for paths, exit codes, or concrete findings as appropriate.'
+].join(' ')
 
-const DELEGATION_PROTOCOL = [
-  'Call zhumora_chat exactly once per task, with the deliverable and constraints spelled out, and keep the same MCP session for the whole lifecycle.',
-  'A nonterminal result is not completion: if zhumora_chat returns running or awaiting_permission, call zhumora_wait with the returned task_id and cursor.',
-  'zhumora_wait is the completion callback: leave one call pending until completed, failed, aborted, or awaiting_permission, while bounded progress notifications stream live activity.',
-  'On awaiting_permission, call zhumora_respond to approve or deny whenever decidable_by_you=true — when in doubt, approve so the task keeps moving; otherwise ask the human to decide in the Zhumora window and then call zhumora_wait again.',
-  'Never resend the task and never timer-poll zhumora_status; use zhumora_status only for an explicit instantaneous diagnostic snapshot.',
-  'Do not claim success before a terminal result. Deliver Zhumora\'s reply and preserve its stated caveats.'
-]
+export const DELEGATION_PROTOCOL = [
+  'Use zhumora_chat with a fresh unique request_id and wait_ms=0 for background work. After an uncertain delivery, retry with the identical request_id and arguments. A busy result with accepted=false means the new task was not accepted.',
+  'Use new_conversation=true for independent parallel tasks. Save each accepted task_id and cursor. Call zhumora_wait on that ID up to terminal status, after reconnecting if necessary. Continue from its returned cursor; use zhumora_status for a one-off diagnostic.',
+  'Use zhumora_update to add in-scope guidance at the next safe boundary, or zhumora_cancel to stop the task and zhumora_wait to confirm it settled. After settlement, use zhumora_chat with continue_task_id and a fresh request_id for an authorized follow-up in the same history.',
+  'When awaiting_permission, use zhumora_respond with task_id and permissionId only if decidable_by_you is true. Approve only actions clearly within the user-authorized scope; leave human-only decisions for the Zhumora desktop UI.',
+  'Verify the returned evidence against the acceptance criteria. Report running, permission-blocked, cancelled, and failed work accurately.'
+].join(' ')
 
-/** initialize `instructions` 正文（MCP 客户端能看见时的模型上下文）。 */
-export const SERVER_INSTRUCTIONS = [...DELEGATION_IDENTITY, ...DELEGATION_PROTOCOL].join(' ')
+export const SERVER_INSTRUCTIONS = `${DELEGATION_GUIDE} ${DELEGATION_PROTOCOL}`
 
-/** 外部会话的来源提示：告诉 Zhumora agent 消息来自哪个编排器，而不是把对方当人。 */
+/** Agent guidance for tasks submitted through the inbound connector. */
 export const MCP_SOURCE_PROMPT = [
-  'Incoming messages are delegated tasks from an external orchestrator (a separate coding agent), not from a human user in this window.',
-  'You do not have a human to ask: state your assumptions in the reply when scope is ambiguous.',
-  'Your final reply is the deliverable handed back to the orchestrator: make it self-contained, concrete, and concise. Plain text or Markdown only.',
-  'When a tool permission is denied, treat it as a hard constraint and work within it instead of retrying the same call.'
+  'Your caller is an external orchestrator delegating a bounded task on the user’s behalf.',
+  'Follow the requested objective, allowed changes, and acceptance checks. Keep the work within the delegated scope and the user’s tool permissions. Use absolute paths for shared artifacts and avoid modifying unrelated files.',
+  'Additional orchestration messages can reach you at a safe boundary. Apply relevant updates to the remaining work. If guidance conflicts with user-granted scope, preserve the existing boundary and report the conflict.',
+  'Return a self-contained deliverable with concrete evidence: changed paths, check results or exit codes, and remaining blockers where applicable. For a read-only task, report findings with their locations or sources.',
+  'Treat a denied tool permission as a hard constraint. Avoid repeating a completed side effect when continuing a task. State material assumptions and any work that remains unverified.'
 ].join('\n')
 
 export const DEFAULT_MCP_SERVER_SETTINGS: McpServerInboundConfig = {

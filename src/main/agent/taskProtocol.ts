@@ -48,15 +48,16 @@ export interface McpTaskSession {
    * 等待到 terminal 或 awaiting_permission，或 waitMs 到期（到期返回当前状态）。
    * 有界性来自底层 run 的有界 settle（见 SessionRunHandle.completion）。
    */
-  wait(waitMs?: number): Promise<McpTaskStatus>
+  wait(waitMs?: number, signal?: AbortSignal): Promise<McpTaskStatus>
   /** 等到游标前进、终态/权限出现或超时；用于事件驱动的长轮询，而非定时轮询。 */
-  waitForUpdate(afterCursor: number, waitMs?: number, includeReasoning?: boolean): Promise<McpTaskSnapshot>
+  waitForUpdate(afterCursor: number, waitMs?: number, includeReasoning?: boolean, signal?: AbortSignal): Promise<McpTaskSnapshot>
   /** 获取 afterCursor 之后的有界增量。 */
   snapshot(afterCursor?: number, options?: McpTaskSnapshotOptions): McpTaskSnapshot
   /** 订阅活动；仅供当前 MCP tool request 转成 notifications/progress。 */
   subscribe(listener: McpTaskActivityListener): () => void
   /** 终态幂等：第一次 settle 生效，之后返回既有终态。 */
   settle(final: McpTaskStatus): McpTaskStatus
+  markUpdateDelivered(deliveryId: string): void
   markPermission(permission: McpTaskPermission): void
   clearPermission(permission: { permissionId: string }): void
   getPermission(permissionId: string): McpTaskPermission | null
@@ -124,23 +125,25 @@ export function createMcpTaskSession(taskId = 'task'): McpTaskSession {
     return final
   }
 
-  const wait = (waitMs?: number): Promise<McpTaskStatus> => {
+  const wait = (waitMs?: number, signal?: AbortSignal): Promise<McpTaskStatus> => {
     const current = status()
     if (isTerminalMcpTaskStatus(current) || current.status === 'awaiting_permission') {
       return Promise.resolve(current)
     }
     // 0 是协议层的非阻塞轮询语义；不得创建一个既无 timer、又无终态的 waiter。
-    if (waitMs !== undefined && waitMs <= 0) return Promise.resolve(current)
+    if (signal?.aborted || (waitMs !== undefined && waitMs <= 0)) return Promise.resolve(current)
     return new Promise(resolve => {
       const waiter: TaskWaiter = {
         wake: () => {
           if (waiter.timer) clearTimeout(waiter.timer)
           waiters.delete(waiter)
+          signal?.removeEventListener('abort', waiter.wake)
           resolve(status())
         }
       }
       if (waitMs !== undefined && waitMs > 0) waiter.timer = setTimeout(waiter.wake, waitMs)
       waiters.add(waiter)
+      signal?.addEventListener('abort', waiter.wake, { once: true })
     })
   }
 
@@ -151,7 +154,8 @@ export function createMcpTaskSession(taskId = 'task'): McpTaskSession {
   const waitForUpdate = async (
     afterCursor: number,
     waitMs?: number,
-    includeReasoning = false
+    includeReasoning = false,
+    signal?: AbortSignal
   ): Promise<McpTaskSnapshot> => {
     const deadline = waitMs !== undefined && waitMs > 0 ? Date.now() + waitMs : undefined
     while (true) {
@@ -160,11 +164,11 @@ export function createMcpTaskSession(taskId = 'task'): McpTaskSession {
       const visible = activity.snapshot(taskId, current, afterCursor, {
         includeReasoning, maxEvents: 1, maxChars: 4000
       }).activities.length > 0
-      if (visible || isTerminalMcpTaskStatus(current) || current.status === 'awaiting_permission'
+      if (signal?.aborted || visible || isTerminalMcpTaskStatus(current) || current.status === 'awaiting_permission'
         || (waitMs !== undefined && waitMs <= 0)) return snapshot(afterCursor, { includeReasoning })
       const remaining = deadline === undefined ? undefined : Math.max(0, deadline - Date.now())
       if (remaining === 0) return snapshot(afterCursor, { includeReasoning })
-      await activity.waitForChange(activity.cursor(), remaining)
+      await activity.waitForChange(activity.cursor(), remaining, signal)
     }
   }
 
@@ -238,6 +242,12 @@ export function createMcpTaskSession(taskId = 'task'): McpTaskSession {
     snapshot,
     subscribe: activity.subscribe,
     settle,
+    markUpdateDelivered: deliveryId => {
+      if (!finalStatus) {
+        activity.flush()
+        activity.publish({ type: 'update_delivered', deliveryId })
+      }
+    },
     markPermission: permission => {
       if (finalStatus) return
       activity.flush()

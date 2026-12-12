@@ -91,7 +91,7 @@ export interface UIMessage {
   outputRef?: ToolOutputReference
   generation?: GenerationMetadata
   /** Parent guidance delivered inside an existing child turn; not a new user conversation turn. */
-  coordination?: { parentSessionId: string; taskId: string }
+  coordination?: { parentSessionId?: string; taskId: string }
   id: string
   sessionId: string
   role: Role

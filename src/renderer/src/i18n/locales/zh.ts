@@ -279,7 +279,7 @@ export default {
       failed: '凭据验证失败'
     },
     mcpServer: {
-      hint: '让外部编排器（Claude Code、Codex 等）通过 MCP 把 Zhumora 当作协作者。',
+      hint: '让外部编排器（Codex、Antigravity、Claude Code 等）通过 MCP 把 Zhumora 当作协作者。',
       enabled: '启用 Zhumora MCP 服务器',
       access: '端点与访问',
       accessHint: '仅监听本机回环地址（127.0.0.1）。客户端使用 Bearer token 鉴权。',
@@ -301,6 +301,7 @@ export default {
       modeUiHint: '客户端只能看到权限状态并等待，由你在 Zhumora 桌面里批准或拒绝。',
       modeDelegateHint: '客户端可按你授予的权限用 zhumora_respond 批准普通级工具；危险操作始终等你在桌面批准。',
       approveMode: 'MCP 会话的工具批准模式',
+      approveFullHint: '普通工具自动放行。危险工具与必须确认的工具仍由你在 Zhumora 桌面批准。',
       stateconnecting: '启动中…',
       stateconnected: '运行中',
       statefailed: '启动失败',

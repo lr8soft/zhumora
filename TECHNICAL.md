@@ -617,17 +617,19 @@ Layering of the runtime:
 
 - `server.ts` — startup/stop/token lifecycle only, mirroring the outbound MCP client. Token or port changes restart the server; a semantically equivalent config does not.
 - `transport.ts` — the HTTP boundary: `127.0.0.1` binding, Bearer authentication, `Mcp-Session-Id` routing, JSON-RPC error shaping, request-body limits, and tool adaptation. Streamable HTTP, JSON-RPC, protocol negotiation, and session lifecycle come from the official `@modelcontextprotocol/sdk`; no second protocol state machine is hand-written. Protocol sessions are closed before the HTTP server, otherwise long-lived client SSE streams make `close()` hang.
-- `protocol.ts` — builds the MCP server and its tools. Discovery is layered: initialize `instructions`, a `delegate-to-zhumora` prompt for hosts that support prompts, and per-tool descriptions that lead with *when* to delegate, inline with concrete task examples and a negative scope. Most hosts inject MCP `instructions` unreliably (opencode has no per-server channel; Codex only newer versions, and never consumes prompts) — the `zhumora_chat` description is the only text Codex and opencode models ever see, so the delegation-willingness wording (same-machine capability, typical task examples, negative scope) lives in both `SERVER_INSTRUCTIONS` (composed from `DELEGATION_IDENTITY` / `DELEGATION_PROTOCOL` in `src/shared/mcpServer.ts`) and the tool description; tests lock the same element set in both places.
-- `service.ts` — session orchestration with no HTTP: it delegates a message and adjudicates permission requests, but does not import the agent runner or storage and holds no active runs.
-
-Exposed tools:
+- `protocol.ts` exposes tools, structured results with JSON text fallback, and request-scoped SSE progress. Hosts that only discover tool descriptions receive the same delegation guidance as initialize instructions and the optional prompt.
+- `service.ts` owns opaque task handles, submission deduplication, and bounded task retention. Execution stays in SessionService through BotSessionAdapter.
 
 | Tool | Purpose |
 |---|---|
-| `zhumora_chat` | Delegate one bounded task; waits up to `wait_ms` and returns either the final answer or a `running` handle (`task_id` + cursor). |
-| `zhumora_wait` | Wait for a delegated task to reach a terminal state, a permission request, or the wait deadline; progress streams as `notifications/progress`. |
-| `zhumora_respond` | Adjudicate a pending permission request — only in delegate mode, only for normal-level tools. |
-| `zhumora_status` | Transient diagnostic snapshot of a task; not a polling channel. |
+| `zhumora_chat` | Submit with a unique `request_id`, start an independent `new_conversation`, or follow up with `continue_task_id`. Use `wait_ms=0` for a quick receipt. |
+| `zhumora_wait` | Wait by task ID and resume after reconnecting with the last cursor. Wait for a terminal result or one new activity event. |
+| `zhumora_cancel` | Request scoped cancellation and use `wait` to confirm settlement. |
+| `zhumora_update` | Queue in-scope guidance and track delivery at a safe execution boundary. |
+| `zhumora_respond` | Resolve a pending normal-level request only in delegate mode. Include `task_id` for tasks outside the default conversation. |
+| `zhumora_status` | Inspect a task by ID on demand. |
+
+The same Bearer credential can recover a known ID on a fresh connection. Request IDs and terminal task results are process-local, with up to 24 hours of retention and a maximum of 256 terminal entries. Reconnecting the client does not rerun or cancel the task. Closing or reconfiguring the MCP server clears the in-memory index while keeping persisted Zhumora conversations.
 
 Delegated work is an ordinary Zhumora session (`inputSource: 'external'`) whose sidebar title is `“client label · name”`, so it shares history, tool registry, compaction, and abort semantics with UI sessions and is visible live in the UI. Its system prompt states that the counterpart is an orchestrator rather than a human, so assumptions are spelled out and final replies are self-contained.
 

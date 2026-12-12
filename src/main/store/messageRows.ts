@@ -21,8 +21,9 @@ export function messageFromRow(row: MessageRow): UIMessage {
     reasoning: row.reasoning || undefined, toolCalls: row.tool_calls ? JSON.parse(row.tool_calls) : undefined,
     images: readImages(row.images), toolCallId: row.tool_call_id, toolName: row.tool_name,
     timestamp: row.timestamp, status: row.status, generation: readGeneration(row.generation), outputRef: readOutputReference(row.output_ref),
-    coordination: row.coordination_parent_id && row.coordination_task_id
-      ? { parentSessionId: row.coordination_parent_id, taskId: row.coordination_task_id } : undefined }
+    coordination: row.coordination_task_id
+      ? { ...(row.coordination_parent_id ? { parentSessionId: row.coordination_parent_id } : {}), taskId: row.coordination_task_id }
+      : undefined }
 }
 
 function readOutputReference(raw?: string | null): UIMessage['outputRef'] {

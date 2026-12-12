@@ -29,6 +29,7 @@ export interface PermissionCheckOptions {
   sessionId: string
   mode: () => AutoApproveMode
   registry: ToolRegistry
+  requireHumanForDangerous?: boolean
   presenters?: PermissionPresenter[]
   timeoutMs?: number
 }
@@ -56,7 +57,8 @@ export class PermissionBroker {
     return async (toolName, args) => {
       const level = options.registry.permission(toolName, args)
       const alwaysConfirm = options.registry.alwaysConfirm(toolName)
-      if (decidePermission(options.mode(), level, alwaysConfirm) === 'allow') return true
+      const requiresConfirmation = alwaysConfirm || (options.requireHumanForDangerous && level === 'dangerous')
+      if (decidePermission(options.mode(), level, Boolean(requiresConfirmation)) === 'allow') return true
       return this.request({
         sessionId: options.sessionId,
         toolName,

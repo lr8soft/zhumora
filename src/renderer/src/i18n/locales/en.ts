@@ -263,7 +263,7 @@ export default {
       failed: 'Credential validation failed'
     },
     mcpServer: {
-      hint: 'Let external orchestrators (Claude Code, Codex, …) use Zhumora as a collaborator over MCP.',
+      hint: 'Let external orchestrators (Codex, Antigravity, Claude Code, …) use Zhumora as a collaborator over MCP.',
       enabled: 'Enable Zhumora as MCP server',
       access: 'Endpoint and access',
       accessHint: 'Loopback only (127.0.0.1). Clients authenticate with the Bearer token.',
@@ -285,6 +285,7 @@ export default {
       modeUiHint: 'The client only sees permission states and waits; you approve in the Zhumora UI.',
       modeDelegateHint: 'The client may approve normal-level tools via zhumora_respond within the authority you give it. Dangerous tools always wait for you.',
       approveMode: 'Tool permission mode for MCP sessions',
+      approveFullHint: 'Normal tools are approved automatically. Dangerous tools and tools that always require confirmation wait for you in Zhumora.',
       stateconnecting: 'Starting…',
       stateconnected: 'Running',
       statefailed: 'Failed',

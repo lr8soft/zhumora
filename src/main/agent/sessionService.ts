@@ -94,6 +94,7 @@ export class SessionService {
     const settleDefer = deferred<void>()
     const run: ActiveSessionRun = {
       subagentProviderId: session.subagent ? provider.id : undefined,
+      externalTaskId: request.externalTaskId ?? parentRun?.externalTaskId,
       inbox: new RunInbox(), controller: new AbortController(),
       events: this.events.forRun(request.localEvents),
       abortNotified: false,
@@ -122,6 +123,7 @@ export class SessionService {
       const permissionCheck = createSessionPermissionCheck(this.deps.permissions, {
         sessionId,
         mode: () => run.approvalParentId ? this.getApproveMode(run.approvalParentId) : this.getApproveMode(sessionId),
+        requireHumanForDangerous: Boolean(run.externalTaskId),
         registry: this.deps.tools,
         presenters: request.permissionPresenters,
         timeoutMs: request.permissionTimeoutMs,
@@ -307,6 +309,14 @@ export class SessionService {
       isRunning: id => this.isRunning(id),
       stop: async id => { this.abort(id); await waitIdle(id) }, waitIdle
     }), run.controller.signal)
+  }
+
+  sendExternalTaskUpdate(sessionId: string, taskId: string, content: string, onDelivered: (deliveryId: string) => void): string {
+    const run = this.active.get(sessionId)
+    if (!run || run.externalTaskId !== taskId || run.aborted || run.outcome) {
+      throw new Error('This task is not accepting live updates. Wait for it to settle before continuing.')
+    }
+    return run.inbox.enqueue(content, undefined, taskId, onDelivered)
   }
 
   private sendChildMessage(childId: string, content: string, taskId: string, parentSignal: AbortSignal): string {

@@ -76,10 +76,12 @@ Zhumora is also an MCP server. External orchestrators such as Claude Code and Co
 Turn it on under **Settings → MCP Inbound**. The page shows the live status and endpoint, and generates client configs you can paste directly (JSON for Claude Desktop, Cursor, Cline, …; TOML for Codex).
 
 - **Loopback plus a token** — the server only listens on `127.0.0.1`, and clients authenticate with `Authorization: Bearer <token>`. The token is generated on first enable and persisted as-is, never rotated on app restart; re-copy the config after changing the token or port.
-- **A delegation is a session** — every delegated task becomes a Zhumora session in the sidebar, reporting progress and writing history exactly like a session you started at the desktop, and it can be aborted at any time.
-- **Follow through to the end** — the orchestrator posts work with `zhumora_chat` and waits with `zhumora_wait` (bounded long wait plus progress notifications), so it receives a self-contained final answer instead of mistaking `running` for done; results survive a dropped connection.
-- **Permissions stay yours** — with the default “UI only” mode the orchestrator only sees that a task is awaiting permission, and you approve or deny in Zhumora. With “delegate” enabled it may approve normal-level tools through `zhumora_respond` within the authority you give it; dangerous actions always wait for you.
-- **Diagnostics, not polling** — `zhumora_status` returns a transient snapshot of a task and is not a polling channel.
+- **Submit and follow up.** Give `zhumora_chat` a unique `request_id` and use `wait_ms=0` to get the task ID immediately. Use `zhumora_wait` with that ID and cursor to get progress and the final result, including after reconnecting.
+- **Manage work.** Use `zhumora_update` for in-scope changes at the next safe boundary, `zhumora_cancel` to stop the run, and `continue_task_id` in a new `zhumora_chat` call to reuse the settled task's history. Use `new_conversation=true` for independent parallel work.
+- **Authorize.** By default, decisions that require confirmation appear in Zhumora. Delegate mode lets callers respond to eligible normal-level requests. Dangerous operations always require human confirmation, including in full-auto mode.
+- **Recover.** The task index retains up to 256 terminal results for up to 24 hours while the MCP server runs. Use `zhumora_status` for a one-off snapshot. Zhumora keeps conversation history after restart.
+
+Codex, Antigravity, and other agents receive handoff guidance in the MCP tool description. A useful delegation names the objective, absolute paths, allowed changes, acceptance criteria, and evidence to return. For example, “Delegate a Windows build in this repository to Zhumora, leave source files untouched, and return the exit code and path to the artifact.”
 
 ## Quick start
 

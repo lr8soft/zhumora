@@ -37,6 +37,7 @@ export interface SessionRunRequest extends AgentRequestOptions {
   sessionId: string
   message: UserMessageInput
   sourcePrompt?: string
+  externalTaskId?: string
   inputSource?: 'renderer' | 'external'
   localEvents?: AgentEventSink
   permissionPresenters?: PermissionPresenter[]
@@ -64,6 +65,7 @@ export interface SessionCompactInfo {
 
 export interface ActiveSessionRun {
   subagentProviderId?: string
+  externalTaskId?: string
   inbox: RunInbox
   controller: AbortController
   events: AgentEventSink

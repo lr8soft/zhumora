@@ -96,7 +96,7 @@ export function McpServerSettings({ config, onChange }: Props) {
   const approvalHintKey = ({
     manual: 'chat.approveManualHint',
     auto: 'chat.approveAutoHint',
-    full: 'chat.approveFullHint'
+    full: 'settings.mcpServer.approveFullHint'
   } as const)[config.approveMode]
 
   return (
