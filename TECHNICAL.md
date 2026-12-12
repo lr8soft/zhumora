@@ -626,14 +626,14 @@ Layering of the runtime:
 | `zhumora_wait` | Wait by task ID and resume after reconnecting with the last cursor. Wait for a terminal result or one new activity event. |
 | `zhumora_cancel` | Request scoped cancellation and use `wait` to confirm settlement. |
 | `zhumora_update` | Queue in-scope guidance and track delivery at a safe execution boundary. |
-| `zhumora_respond` | Resolve a pending normal-level request only in delegate mode. Include `task_id` for tasks outside the default conversation. |
+| `zhumora_respond` | Resolve a pending request under the caller’s approval policy in delegate mode. Include `task_id` for tasks outside the default conversation. |
 | `zhumora_status` | Inspect a task by ID on demand. |
 
 The same Bearer credential can recover a known ID on a fresh connection. Request IDs and terminal task results are process-local, with up to 24 hours of retention and a maximum of 256 terminal entries. Reconnecting the client does not rerun or cancel the task. Closing or reconfiguring the MCP server clears the in-memory index while keeping persisted Zhumora conversations.
 
 Delegated work is an ordinary Zhumora session (`inputSource: 'external'`) whose sidebar title is `“client label · name”`, so it shares history, tool registry, compaction, and abort semantics with UI sessions and is visible live in the UI. Its system prompt states that the counterpart is an orchestrator rather than a human, so assumptions are spelled out and final replies are self-contained.
 
-Risk classification is unchanged. The permission presenter is always registered, in both modes, so a client can always see `awaiting_permission`; whether it may decide is gated to delegate mode plus normal-level, non-always-confirm tools. `dangerous` tools and capability-boundary changes always wait for a human in the desktop UI.
+In delegate mode the caller is the sole approver for every operation that needs confirmation, including dangerous and always-confirm tools. PermissionBroker keeps requests pending until the caller resolves them or they time out. Desktop mode continues to use local dialogs.
 
 Session- and message-level rules, the `Mcp-Session-Id` mapping to Zhumora sessions, and the task-state module are authoritative in [ARCHITECTURE.md](./ARCHITECTURE.md).
 

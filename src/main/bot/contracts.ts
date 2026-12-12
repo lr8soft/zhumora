@@ -11,6 +11,7 @@ export interface BotSessionMessage {
   senderName: string
   text: string
   externalTaskId?: string
+  externalApprovalOnly?: boolean
   /** 用户消息附带的图片（base64 data URL），进入 LLM 多模态上下文 */
   images?: string[]
   approveMode: AutoApproveMode

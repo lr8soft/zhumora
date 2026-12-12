@@ -203,7 +203,7 @@ export class McpInboundService {
       return this.result(record)
     }
     if (reason) log('info', `MCP permission ${permissionId} ${allow ? 'approved' : 'denied'} by orchestrator: ${reason.slice(0, 200)}`)
-    this.permissions.respond(permissionId, allow)
+    this.permissions.respond(permissionId, allow, 'external')
     return this.result(record)
   }
 
@@ -247,6 +247,7 @@ export class McpInboundService {
         senderName: this.settings.clientLabel,
         text,
         externalTaskId: task.taskId,
+        externalApprovalOnly: this.settings.permissionMode === 'delegate',
         sourcePrompt: MCP_SOURCE_PROMPT,
         approveMode: this.settings.approveMode,
         signal,

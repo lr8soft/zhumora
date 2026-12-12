@@ -95,6 +95,7 @@ export class SessionService {
     const run: ActiveSessionRun = {
       subagentProviderId: session.subagent ? provider.id : undefined,
       externalTaskId: request.externalTaskId ?? parentRun?.externalTaskId,
+      externalApprovalOnly: request.externalApprovalOnly ?? parentRun?.externalApprovalOnly,
       inbox: new RunInbox(), controller: new AbortController(),
       events: this.events.forRun(request.localEvents),
       abortNotified: false,
@@ -123,7 +124,8 @@ export class SessionService {
       const permissionCheck = createSessionPermissionCheck(this.deps.permissions, {
         sessionId,
         mode: () => run.approvalParentId ? this.getApproveMode(run.approvalParentId) : this.getApproveMode(sessionId),
-        requireHumanForDangerous: Boolean(run.externalTaskId),
+        requireHumanForDangerous: Boolean(run.externalTaskId && !run.externalApprovalOnly),
+        externalApprovalOnly: run.externalApprovalOnly,
         registry: this.deps.tools,
         presenters: request.permissionPresenters,
         timeoutMs: request.permissionTimeoutMs,

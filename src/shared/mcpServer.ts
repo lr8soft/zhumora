@@ -46,7 +46,7 @@ export const DELEGATION_PROTOCOL = [
   'Use zhumora_chat with a fresh unique request_id and wait_ms=0 for background work. After an uncertain delivery, retry with the identical request_id and arguments. A busy result with accepted=false means the new task was not accepted.',
   'Use new_conversation=true for independent parallel tasks. Save each accepted task_id and cursor. Call zhumora_wait on that ID up to terminal status, after reconnecting if necessary. Continue from its returned cursor; use zhumora_status for a one-off diagnostic.',
   'Use zhumora_update to add in-scope guidance at the next safe boundary, or zhumora_cancel to stop the task and zhumora_wait to confirm it settled. After settlement, use zhumora_chat with continue_task_id and a fresh request_id for an authorized follow-up in the same history.',
-  'When awaiting_permission, use zhumora_respond with task_id and permissionId only if decidable_by_you is true. Approve only actions clearly within the user-authorized scope; leave human-only decisions for the Zhumora desktop UI.',
+  'When awaiting_permission, use zhumora_respond with task_id and permissionId only if decidable_by_you is true. Apply the calling client’s approval policy to the exact tool and arguments. Desktop approval applies only in desktop mode.',
   'Verify the returned evidence against the acceptance criteria. Report running, permission-blocked, cancelled, and failed work accurately.'
 ].join(' ')
 

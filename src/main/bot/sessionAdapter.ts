@@ -31,6 +31,7 @@ export class BotSessionAdapter {
       approveMode: message.approveMode,
       signal: message.signal,
       externalTaskId: message.externalTaskId,
+      externalApprovalOnly: message.externalApprovalOnly,
       localEvents: message.events,
       permissionPresenters: message.permissionPresenters,
       permissionTimeoutMs: message.permissionTimeoutMs,

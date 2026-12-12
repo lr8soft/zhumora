@@ -79,7 +79,10 @@ export function McpServerSettings({ config, onChange }: Props) {
       'url = ' + JSON.stringify(url),
       '',
       '[mcp_servers.zhumora.http_headers]',
-      'Authorization = ' + JSON.stringify(authorizationValue)
+      'Authorization = ' + JSON.stringify(authorizationValue),
+      '',
+      '[mcp_servers.zhumora.tools.zhumora_respond]',
+      'approval_mode = "prompt"'
     ].join('\n')
   }, [status, authorizationValue])
 
@@ -214,7 +217,7 @@ export function McpServerSettings({ config, onChange }: Props) {
           <p className="form-hint">{t(`settings.mcpServer.mode${config.permissionMode === 'delegate' ? 'Delegate' : 'Ui'}Hint`)}</p>
         </div>
 
-        <div className="form-field" style={{ marginTop: 12 }}>
+        {config.permissionMode === 'ui' && <div className="form-field" style={{ marginTop: 12 }}>
           <label className="form-label">{t('settings.mcpServer.approveMode')}</label>
           <select
             className="input-field"
@@ -226,7 +229,7 @@ export function McpServerSettings({ config, onChange }: Props) {
             <option value="full">{t('chat.approveFull')}</option>
           </select>
           <p className="form-hint">{t(approvalHintKey)}</p>
-        </div>
+        </div>}
       </section>
 
       {config.enabled && (

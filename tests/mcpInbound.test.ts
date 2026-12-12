@@ -2,7 +2,7 @@ import type { SessionStore } from '../src/main/agent/sessionContracts.ts'
 // MCP 入站服务器（外部编排器 ↔ Zhumora）测试。
 // 覆盖：会话映射唯一性、chat 状态机（完成/busy/abort/输入校验）、
 // 权限委托门禁（ui 模式外部不可裁决、delegate 模式 normal 可裁决、
-// dangerous 恒归人）、respond 路由与终态幂等。
+// delegate 危险工具由调用方裁决）、respond 路由与终态幂等。
 // 结构约束（AGENTS.md）：不引入 Electron——service 只依赖 SessionService API
 // 与 BotMessageQueue，与 Bot 适配器同一测试模式。
 import assert from 'node:assert/strict'
@@ -76,7 +76,7 @@ const store: SessionStore = {
   addTokenUsage: () => {}
 }
 
-type PermissionBehavior = 'none' | 'normal' | 'dangerous'
+type PermissionBehavior = 'none' | 'normal' | 'dangerous' | 'always'
 let permissionBehavior: PermissionBehavior = 'none'
 /** 上一次权限检查的结果；'none' 表示本次运行未发生权限检查 */
 let lastPermissionResult: 'none' | 'allowed' | 'denied' = 'none'
@@ -89,7 +89,7 @@ const executeAgent = async (options: AgentRunOptions, callbacks: AgentEventCallb
   // 权限检查在前（可在 broker 里挂起），release 门在后（模拟 LLM 后续耗时）
   if (permissionBehavior !== 'none' && options.permissionCheck) {
     lastPermissionResult = (await options.permissionCheck(
-      permissionBehavior === 'normal' ? 'normal_tool' : 'dangerous_tool',
+      permissionBehavior === 'always' ? 'always_tool' : permissionBehavior === 'normal' ? 'normal_tool' : 'dangerous_tool',
       { x: 1 }
     )) ? 'allowed' : 'denied'
     permissionBehavior = 'none'
@@ -119,6 +119,9 @@ sharedRegistry.register('normal_tool', {
 }, 'builtin')
 sharedRegistry.register('dangerous_tool', {
   definition: def('dangerous_tool'), execute: async () => 'ok', permission: 'dangerous'
+}, 'builtin')
+sharedRegistry.register('always_tool', {
+  definition: def('always_tool'), execute: async () => 'ok', permission: 'dangerous', alwaysConfirm: true
 }, 'builtin')
 const service = new SessionService({
   store,
@@ -294,8 +297,8 @@ const awaitTerminal = async (inbound: McpInboundService, key: string): Promise<R
   assert.equal(streamed.snapshot().activities.at(-1)?.type, 'completed', 'completion is an explicit activity callback')
 
   assert.equal(delegateAllowsExternal('normal', false), true)
-  assert.equal(delegateAllowsExternal('dangerous', false), false, 'dangerous is never external-decidable')
-  assert.equal(delegateAllowsExternal('normal', true), false, 'alwaysConfirm tools are never external-decidable')
+  assert.equal(delegateAllowsExternal('dangerous', false), true, 'dangerous requires external approval in delegate mode')
+  assert.equal(delegateAllowsExternal('normal', true), true, 'alwaysConfirm still requires explicit external approval')
   assert.equal(delegateAllowsExternal('safe', false), false, 'safe never reaches presenters (auto-allowed upstream)')
 }
 
@@ -433,29 +436,33 @@ const awaitTerminal = async (inbound: McpInboundService, key: string): Promise<R
   await inbound.stop()
 }
 
-{
+for (const behavior of ['normal', 'dangerous', 'always'] as const) {
   const inbound = makeInbound('delegate', 'full')
-  permissionBehavior = 'dangerous'
-  const running = inbound.chat('p-dangerous', 'dangerous op')
-  await tick()
-  const { status } = inbound.status('p-dangerous')
-  assert.equal(status.status, 'awaiting_permission')
-  const permissionId = (status as { permission: { permissionId: string } }).permission.permissionId
-  assert.equal(status.permission?.level, 'dangerous')
-
-  const externalDenial = inbound.respond('p-dangerous', permissionId, false, 'please deny')
-  assert.equal(externalDenial.status.status, 'awaiting_permission',
-    'delegate mode: dangerous denial also stays with the human')
-  const decision = inbound.respond('p-dangerous', permissionId, true, 'please')
-  assert.equal(decision.status.status, 'awaiting_permission',
-    'delegate mode: dangerous tools always wait for the human, even when the client approves')
-  assert.equal(permissions.respond(permissionId, false), true, 'the human decides the dangerous tool')
-  await releaseWhenReady(service.resolveExternalSession('mcp', 'inbound', 'p-dangerous', 'Test').id)
-  void running
-  const settled = await awaitTerminal(inbound, 'p-dangerous')
-  assert.equal(settled.status, 'completed')
-  assert.equal(settled.reply, 'tool-denied')
-  await inbound.stop()
+  const presented: string[] = []
+  const desktopNotices: boolean[] = []
+  const removePresenter = permissions.addPresenter({ present: request => { presented.push(request.id) } })
+  const removeObserver = permissions.addObserver((_sessionId, pending) => { desktopNotices.push(pending) })
+  try {
+    permissionBehavior = behavior
+    const submitted = await inbound.chat('p-' + behavior, 'check caller approval', 1000)
+    assert.equal(submitted.status.status, 'awaiting_permission')
+    if (submitted.status.status !== 'awaiting_permission') throw new Error('Expected a permission request.')
+    const permission = submitted.status.permission
+    const taskId = submitted.snapshot!.taskId
+    assert.equal(inbound.canExternalDecide(permission), true)
+    assert.deepEqual(presented, [], 'the desktop presenter receives no prompt')
+    assert.deepEqual(desktopNotices, [], 'the desktop notification observer is silent')
+    assert.equal(permissions.respond(permission.permissionId, true), false, 'desktop cannot resolve delegated requests')
+    const allow = behavior !== 'always'
+    assert.equal(inbound.respond('new-connection', permission.permissionId, allow, 'client policy decision', taskId).status.status, 'running')
+    await releaseWhenReady(service.resolveExternalSession('mcp', 'inbound', 'p-' + behavior, 'Test').id)
+    const terminal = await inbound.waitForTask(taskId, 0, 3000, 'terminal')
+    assert.deepEqual(terminal.status, { status: 'completed', reply: allow ? 'tool-done' : 'tool-denied' })
+  } finally {
+    removePresenter()
+    removeObserver()
+    await inbound.stop()
+  }
 }
 
 {

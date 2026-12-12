@@ -88,7 +88,7 @@ Zhumora 本身也是一个 MCP 服务器。Claude Code、Codex 等外部编排�
 - **仅本机回环 + Bearer 令牌** — 服务器只监听 `127.0.0.1`，客户端用 `Authorization: Bearer <令牌>` 鉴权。令牌在首次启用时生成并落库固定，不会随应用重启自动轮换；换令牌或端口后重新复制一份配置即可。
 - **投递和等待。** 调用 `zhumora_chat` 时提供唯一 `request_id`，用 `wait_ms=0` 立即拿到任务 ID。用 `zhumora_wait` 按 ID 和游标跟进；客户端重新连接后也可以接着等待。
 - **控制任务。** `zhumora_update` 在安全的执行边界追加范围内的要求，`zhumora_cancel` 请求中止。任务结束后用 `continue_task_id` 续用原会话历史。独立的并行工作用 `new_conversation=true`。
-- **权限。** 需要确认的操作默认由桌面用户裁决。委托模式允许客户端审批符合条件的普通操作，包括全自动模式在内，危险操作始终需要人类确认。
+- **权限。** 桌面模式由 Zhumora 桌面审批。选择「由 MCP 调用方审批」后，所有需要确认的操作都交给调用方按自己的权限策略决定。生成的 Codex 配置会要求在调用 `zhumora_respond` 时按 Codex 的审批设置审查。
 - **恢复和诊断。** MCP 服务运行期间最多保留最近 256 个终态，最长 24 小时。需要即时诊断时调用 `zhumora_status`。应用重启后仍可在 Zhumora 中查看会话历史。
 
 Codex、Antigravity 等 Agent 可从 MCP 工具描述中获得派工指引。外派时可以直接说明目标、绝对路径、允许的改动、验收条件和应返还的证据。示例：「把这个仓库的 Windows 构建交给 Zhumora，保持源码原样，返回退出码和安装包路径。」

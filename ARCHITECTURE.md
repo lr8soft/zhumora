@@ -117,7 +117,7 @@ flowchart TB
 | Bot 外部身份到 session 映射 | `SessionService` 存储边界 | Bot 适配器不得缓存第二份 session/run 映射 |
 | 对外 MCP 服务器生命周期 | `McpServerManager` | 启动/停止/token/端口；不拥有会话与运行状态 |
 | 外部编排器的任务状态 | `McpTaskSession`（taskProtocol 纯模块） | 等待/状态翻译；有界活动游标；完成/权限/终态；子 agent 复用 |
-| 外部编排器的权限裁决 | `PermissionBroker` + 模式门禁 | 仅 delegate+normal+非 alwaysConfirm 可外部批准；危险级恒归人（含外派开启自动批准时） |
+| 外部编排器的权限裁决 | `PermissionBroker` + 模式门禁 | delegate 模式下外部调用方审批所有需确认的操作；桌面模式由桌面用户审批 |
 | renderer 消息缓存 | Zustand | 是数据库历史的投影，不是事实来源 |
 | 主窗口关闭→后台 / 真退出判定点 | `main/index.ts` 的 `quitting` 标志 + `backgroundPolicy.shouldCloseInsteadOfHide` | 关窗 hide；退出只走托盘/系统关机→`app.quit()`→`before-quit` |
 | 主窗口外部导航判定 | `navigationPolicy.decideNavigation`（`will-navigate` + `setWindowOpenHandler` 唯一判定点） | 同源放行；http(s) 转系统浏览器；file:/javascript:/自定义协议一律拒绝 |
@@ -213,7 +213,7 @@ Bot 层禁止拥有：
 - initialize instructions、`delegate-to-zhumora` MCP prompt 和 `zhumora_chat` 的 tools/list 描述共用 `src/shared/mcpServer.ts` 的委托指导。在只读取工具描述的客户端里，模型仍能看到调用触发条件、常见任务、验收交付和接管流程。
 - 活跃的 `zhumora_chat` / `zhumora_wait` 请求通过官方 `notifications/progress` 发送 request-scoped SSE 进度；最终工具结果仍是同一 JSON-RPC 请求的权威完成响应。当前稳定协议没有可移植的“工具返回后再异步回调模型”语义，实验性 MCP Tasks 也不是所有客户端都协商，因此不得只依赖 Tasks 或私有通知。后台任务用 `zhumora_wait` 的长等待恢复同一语义。
 - 外部活动流是 `SessionService` 本次运行 local sink 的只读、有界投影：assistant/reasoning 分块，tool call/result 和恢复事件结构化，使用 task 内单调 cursor；环形缓冲、单事件长度、单次返回事件数和字符数均有限制，reasoning 默认不随工具结果返回。它不得持久化第二份消息、不得替代 `SessionEventHub`、不得把无限 token 流一次性塞给外部编排器。
-- 权限呈现者恒注册（`DelegatePermissionPresenter`），两种模式下编排器都能看到 `awaiting_permission`。能否裁决由 `McpInboundService.respond` 的门禁控制：仅 `permissionMode='delegate'` 且工具为 `normal` 级且非 `alwaysConfirm` 时可被外部批准；`dangerous` 与能力边界变更永远留给 Zhumora 桌面 UI 的人类。SessionService 为对应运行及其子运行将危险级确认下限传给 PermissionBroker，避免 full 模式绕过桌面确认。裁决唯一入口是 `PermissionBroker.respond`，与 UI 呈现者共用 first-response-wins；外部无法裁决的请求保持挂起，不得被伪造为已拒绝。
+- delegate 模式按 manual 策略判定需确认的调用，所有请求（含 dangerous 与 alwaysConfirm）只发给外部呈现者和子任务状态投影。跳过桌面弹窗和托盘通知。MCP 按 task ID 与 permission ID 核验，PermissionBroker 按来源裁决。内部子运行继承规则。ui 模式保留桌面审批。
 - 外部会话使用 `inputSource='external'` 与固定的 `sourcePrompt`（声明对方是编排器而非人）；运行事件经全局 `SessionEventHub` 广播，侧边栏像 Bot 会话一样实时可见。
 - 服务器生命周期（启动/停止/token）归 `McpServerManager`；设置经 `normalizeMcpServerSettings` 归一化，语义等价不重启，token 变化触发重启使旧 token 立即失效。**token 稳定性（不变量：`enabled ⇒ token 非空`）**：token 由存储边界 `normalizeSettings → ensureMcpServerToken`（`shared/mcpServer.ts`）在首次启用时生成一次并随 settings 落库，此后**永不随应用重启自动轮换**——自动轮换会让外部客户端（Codex 等）已粘贴的配置集体 401。唯一轮换途径是用户显式重生成（保存后旧 token 立即失效）；用户清空 token 字段再保存等价于重生成。运行层 `McpServerManager` 只消费 settings 里的 token，`randomBytes` 回退仅覆盖绕过存储边界的内存配置（单测直构）。固定端口被占用时启动失败并向设置页报告，禁止静默切换端口使既有客户端配置失效；端口为 `0` 时才允许自动分配。
 
@@ -248,7 +248,7 @@ Agent 可主动调用内置 `list_subagent_providers` / `spawn_subagent` / `list
 - **并发来源**：只由对应 provider 的 `maxConcurrency` 控制实际 LLM 请求，留空不限制；不再另设固定子 Agent 数量或累计子任务次数限制。父提示词和 `list_subagent_providers` 提供已配置并发值，不泄漏凭据，供主 Agent 规划批次；不同 provider 分别计数，名额与其他会话/辅助补全共享。待发 LLM 请求由 provider 队列等待，子会话仍是活动任务，不能当成失败或反复补建。wait 接受非空唯一的当前 run 任务 ID 列表，不暗中限制任务数量；每个返回文本仍受原有长度边界保护。委托输入文本最多 24000 字符，嵌套深度固定为 1。子 Agent 每轮仍拿完整工具注册表快照，委托工具不筛选/禁用其他工具。浏览器/物理桌面共享，DesktopControlCoordinator 原有独占策略不变，父会话持有桌面控制时由当前 owner 操作。
 - **默认分工**：主 Agent 是架构师/项目经理，先明确接口、状态 owner、依赖与验收标准，把独立修改拆成单文件小任务，尽量先并发派发可执行任务，再正向等待并安排下一批；主 Agent 负责实际 diff 审查、跨文件一致性、最终测试/构建及用户汇报。子 Agent 聚焦指定文件或单个只读问题，不自行扩展成整项功能、多文件重构、依赖安装或全库自动修复；遇到额外文件需求/架构依赖时向父任务报告。
 - **文件派工契约**：`spawn_subagent.targetFile` 可选以兼容旧调用，编码任务指导要求默认填写一个明确文件，范围只读/非文件任务可省略。`subagentWorkOrder.ts` 规范化相对/绝对路径并按 Windows 忽略大小写生成比较键，在持久化子输入里写明职责边界；任务结果带回 targetFile，continue 保留同一文件。`SubagentScope` 在创建子会话之前检查该父 run 的活动/正在启动任务，拒绝重复认领，不创建额外会话；文件归属持续到 SessionService 真正 settle，完成回调本身不能提前释放，失败/取消 cleanup 后可重新派发。此约束是协作契约和按父 run 的派工防冲突，不是文件系统沙箱；不解析符号链接身份、不建立跨会话全局锁，不改变工具可见性或 PermissionBroker 的裁决。
-- **权限**：创建/继续/取消为 normal，provider 清单和等待为 safe。子工具始终经过同一个 PermissionBroker；父 run 活动时子运行读取父当前批准模式，子界面或工具不能提高它。父适配器的 permission presenters / timeout 和 sourcePrompt 继承，子任务另加只读权限状态 presenter；内部主 Agent 没有批准子工具的接口。外部 MCP delegate 的既有 normal/非 alwaysConfirm 门禁继续有效，dangerous 与能力边界仍归人。等待返回 awaiting_permission，未裁决请求保持挂起；批准后、执行前再次检查中止信号。
+- **权限**：创建/继续/取消为 normal，provider 清单和等待为 safe。子工具始终经过同一个 PermissionBroker；父 run 活动时子运行读取父当前批准模式，子界面或工具不能提高它。父适配器的 permission presenters / timeout 和 sourcePrompt 继承，子任务另加只读权限状态 presenter；内部主 Agent 没有批准子工具的接口。外部 MCP delegate 继承仅调用方审批的门禁。等待返回 awaiting_permission，未裁决请求保持挂起；批准后、执行前再次检查中止信号。
 - **生命周期**：子 signal 连接父 run signal，用户中止父任务会立即中止所属子运行；正常结束、错误、删除和退出也会停止未结束子任务并等待有界 settle。单独取消子任务不影响兄弟/无关会话。父 completion 在子清理完成后才 settle，父 scope 随 run 清理释放。强制 cleanup 后迟到的 callback 不再持久化/广播，过期 run 也不能取消新 run 的权限请求。模型必须等待所需子结果才给最终回答；提前结束时遗留子任务被取消。
 - **展示**：renderer 根据 Session.subagent 在侧栏纯投影中隐藏子会话；启动默认选择及删除后回退只选非子会话。完整会话缓存与数据库历史不筛除，流程图节点详情可打开子会话，查看子历史时侧栏高亮所属主会话。可打开独立历史、查看创建 provider/model、跳回主会话和停止子任务。主 run 活动时子会话只供查看/停止，不接受额外 UI 输入；main 同时校验父 signal，不能只靠按钮禁用保护。会话和事件继续用既有 shared Session/preload/IPC 契约，无新增通用 IPC 入口。
 

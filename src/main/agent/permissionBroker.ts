@@ -22,6 +22,7 @@ interface PendingPermission {
   request: PermissionRequest
   presenters: PermissionPresenter[]
   resolve: (allowed: boolean) => void
+  externalOnly: boolean
   timer?: ReturnType<typeof setTimeout>
 }
 
@@ -30,6 +31,7 @@ export interface PermissionCheckOptions {
   mode: () => AutoApproveMode
   registry: ToolRegistry
   requireHumanForDangerous?: boolean
+  externalApprovalOnly?: boolean
   presenters?: PermissionPresenter[]
   timeoutMs?: number
 }
@@ -58,39 +60,35 @@ export class PermissionBroker {
       const level = options.registry.permission(toolName, args)
       const alwaysConfirm = options.registry.alwaysConfirm(toolName)
       const requiresConfirmation = alwaysConfirm || (options.requireHumanForDangerous && level === 'dangerous')
-      if (decidePermission(options.mode(), level, Boolean(requiresConfirmation)) === 'allow') return true
+      const mode = options.externalApprovalOnly ? 'manual' : options.mode()
+      if (decidePermission(mode, level, Boolean(requiresConfirmation)) === 'allow') return true
       return this.request({
         sessionId: options.sessionId,
         toolName,
         args,
         level
-      }, options.presenters, options.timeoutMs)
+      }, options.presenters, options.timeoutMs, options.externalApprovalOnly)
     }
   }
 
   request(
     input: Omit<PermissionRequest, 'id'>,
     extraPresenters: PermissionPresenter[] = [],
-    timeoutMs = 0
+    timeoutMs = 0,
+    externalOnly = false
   ): Promise<boolean> {
     const request: PermissionRequest = { id: generateId(), ...input }
-    const presenters = [...new Set([...this.globalPresenters, ...extraPresenters])]
+    const presenters = [...new Set(externalOnly ? extraPresenters : [...this.globalPresenters, ...extraPresenters])]
     // Confirmation-required tools must fail closed when no UI or channel can
     // present the request; otherwise the Agent could remain suspended forever.
     if (presenters.length === 0) return Promise.resolve(false)
     return new Promise<boolean>((resolve) => {
-      const pending: PendingPermission = { request, presenters, resolve }
+      const pending: PendingPermission = { request, presenters, resolve, externalOnly }
       if (timeoutMs > 0) {
         pending.timer = setTimeout(() => this.settle(request.id, false, 'timeout'), timeoutMs)
       }
       this.pending.set(request.id, pending)
-      for (const observer of this.stateObservers) {
-        try {
-          observer(request.sessionId, true)
-        } catch {
-          // 观察者是只读投影（托盘/通知），失败不影响权限仲裁
-        }
-      }
+      if (!externalOnly) this.notifyDesktop(request.sessionId, true)
       for (const presenter of presenters) {
         try {
           Promise.resolve(presenter.present(request)).catch(() => {})
@@ -101,7 +99,9 @@ export class PermissionBroker {
     })
   }
 
-  respond(permissionId: string, allowed: boolean): boolean {
+  respond(permissionId: string, allowed: boolean, source: 'local' | 'external' = 'local'): boolean {
+    const pending = this.pending.get(permissionId)
+    if (!pending || pending.externalOnly !== (source === 'external')) return false
     return this.settle(permissionId, allowed, allowed ? 'approved' : 'denied')
   }
 
@@ -124,19 +124,22 @@ export class PermissionBroker {
     return false
   }
 
+  private notifyDesktop(sessionId: string, pending: boolean): void {
+    for (const observer of this.stateObservers) {
+      try { observer(sessionId, pending) } catch { /* Observers cannot affect permission decisions. */ }
+    }
+  }
+
   private settle(permissionId: string, allowed: boolean, resolution: PermissionResolution): boolean {
     const pending = this.pending.get(permissionId)
     if (!pending) return false
     this.pending.delete(permissionId)
     if (pending.timer) clearTimeout(pending.timer)
     pending.resolve(allowed)
-    const sessionId = pending.request.sessionId
-    for (const observer of this.stateObservers) {
-      try {
-        observer(sessionId, this.hasPending(sessionId))
-      } catch {
-        // 同上：投影失败不影响仲裁
-      }
+    if (!pending.externalOnly) {
+      const sessionId = pending.request.sessionId
+      const desktopPending = [...this.pending.values()].some(entry => !entry.externalOnly && entry.request.sessionId === sessionId)
+      this.notifyDesktop(sessionId, desktopPending)
     }
     for (const presenter of pending.presenters) {
       try {

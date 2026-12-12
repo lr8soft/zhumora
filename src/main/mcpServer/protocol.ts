@@ -139,14 +139,14 @@ function registerPermissionTool(
   server.registerTool('zhumora_respond', {
     description: [
       'Approve or deny a pending Zhumora permission request when the task result reports',
-      'decidable_by_you=true. Approve only clearly authorized actions within the task scope.',
-      'The human in the Zhumora UI decides requests that require desktop confirmation.'
+      'decidable_by_you=true. Review the pending tool and exact arguments under your own client approval policy.',
+      'Send the decision from that policy. Requests marked non-decidable belong to a desktop-controlled connection.'
     ].join(' '),
     inputSchema: {
       task_id: taskId.optional().describe('Task ID; include it after reconnecting or when running multiple tasks.'),
       permission_id: z.string(),
       allow: z.boolean(),
-      reason: z.string().optional().describe('Short justification recorded in Zhumora logs.')
+      reason: z.string().optional().describe('Briefly identify the action and the authorization underlying your decision.')
     }
   }, async ({ task_id, permission_id, allow, reason }) => {
     try {
